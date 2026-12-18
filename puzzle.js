@@ -1,91 +1,151 @@
-"use strict";
-// Використання: node puzzle.js [шлях_до_файлу]   (за замовчуванням source.txt)
-const fs = require("fs");
-const path = require("path");
+"use strict"; // суворий режим: забороняє неоголошені змінні та інші небезпечні конструкції
 
+// ===================== 1. ЧИТАННЯ ТА ПІДГОТОВКА ДАНИХ =====================
+
+const fs = require("fs"); // fs - це стандартний модуль Node.js для роботи з файлами та папками.
+
+const path = require("path"); // підключає вбудований модуль path у Node.js (робота зі шляхами до файлів).
+
+// Беремо шлях до файлу з аргументу командного рядка (node script.js file.txt),
+// а якщо аргументу нема - беремо source.txt із папки, де лежить сам скрипт.
 const file = process.argv[2] || path.join(__dirname, "source.txt");
-const frags = fs
-  .readFileSync(file, "utf8")
-  .split(/\s+/)
-  .map((s) => s.trim())
-  .filter(Boolean);
+//process.argv — отримання аргументів із командного рядка.
+//argv[0] - шлях до node, argv[1] - шлях до скрипта, argv[2] - перший власний аргумент.
 
+const frags = fs
+  .readFileSync(file, "utf8") //Читає весь файл і повертає його вміст як рядок.
+  .split(/\s+/) //розбиває рядок на масив окремих елементів (роздільник - будь-які пробіли, табуляції, переноси рядків).
+  .map((s) => s.trim()) //Видаляє пробіли на початку та в кінці рядка.
+  .filter(Boolean); //фільтрує масив: прибирає порожні рядки (Boolean('') === false)
+
+console.log("frags:", frags); //['942517', '605676', '498291', '668826'.. ]
+
+// Перевірка: кожен фрагмент має бути числовим рядком
 for (const f of frags) {
   if (!/^\d{2,}$/.test(f)) throw new Error(`Некоректний фрагмент: "${f}"`);
+  //Рядок повинен складатися тільки з цифр і містити щонайменше дві цифри.
+  //test() перевіряє, чи відповідає рядок регулярному виразу
+  //^ - початок рядка, \d - цифра, {2,} - два або більше разів, $ - кінець рядка
 }
 
-const n = frags.length;
-const head = frags.map((f) => f.slice(0, 2));
-const tail = frags.map((f) => f.slice(-2));
-const weight = frags.map((f) => f.length - 2); // внесок при приєднанні (перекриття 2 цифри)
+const n = frags.length; // кількість фрагментів
+console.log("n:", n); //142
 
-// граф: вершина = 2 цифри, ребро = фрагмент (head -> tail)
+// head[i] - перші 2 цифри фрагмента i (звідки "виходить" ребро)
+const head = frags.map((f) => f.slice(0, 2));
+console.log("head:", head); //['94', '60', '49', '66'
+
+// tail[i] - останні 2 цифри фрагмента i (куди "приходить" ребро)
+const tail = frags.map((f) => f.slice(-2));
+console.log("tail:", tail); //['17', '76', '91', '26'
+
+// weight[i] - скільки НОВИХ цифр додає фрагмент до відповіді,
+// якщо його приклеїти до попереднього (перші 2 цифри збігаються з кінцем попереднього).
+const weight = frags.map((f) => f.length - 2); // визначити, скільки цифр у кожному фрагменті залишається після перших двох цифр.
+console.log("weight:", weight); // [ 4, 4, 4, 4, 4, 4, 4..
+
+// ===================== 2. ПОБУДОВА ГРАФА =====================
+// Вершина - двоцифровий рядок ('94', '60'...).
+// Ребро - фрагмент: іде з head[i] у tail[i].
+
+// out: вершина -> список індексів фрагментів, які З НЕЇ ВИХОДЯТЬ (починаються з цих двох цифр)
 const out = new Map();
 frags.forEach((_, i) => {
-  if (!out.has(head[i])) out.set(head[i], []);
-  out.get(head[i]).push(i);
+  // _ - саме значення фрагмента (тут воно не потрібне), i - його індекс
+  if (!out.has(head[i])) out.set(head[i], []); //.set() додає нову пару ключ → значення у Map. Якщо ключа ще нема - створюємо порожній список.
+  out.get(head[i]).push(i); //.get() повертає значення за вказаним ключем. Додаємо індекс фрагмента у список.
 });
 
-const used = new Array(n).fill(false);
-let bestLen = -1,
-  bestPath = [];
-const cur = [];
+console.log("out:", out); //Map(92) {
+// '94' => [ 0, 40 ],
+// '60' => [ 1 ],
+// '49' => [ 2 ],
+// '66' => [ 3 ],
+
+// ===================== 3. СТАН ПОШУКУ =====================
+
+const used = new Array(n).fill(false); ///[false, false, false, false..]
+// used[i] = true, якщо фрагмент i вже стоїть у поточному ланцюжку (кожен можна взяти лише раз)
+
+let bestLen = -1, // довжина найкращої відповіді, знайденої на цей момент
+  bestPath = []; // індекси фрагментів найкращого ланцюжка
+const cur = []; // поточний ланцюжок, який ми зараз будуємо (індекси фрагментів)
+
+// ===================== 4. ВЕРХНЯ МЕЖА (ВІДСІКАННЯ) =====================
 
 // Верхня межа: сума ваг усіх ще невикористаних фрагментів, досяжних з поточної вершини
 function reachableWeight(start) {
-  const seenNode = new Set([start]);
-  const stack = [start];
-  let w = 0;
-  const seenEdge = new Set();
+  const seenNode = new Set([start]); // вершини, які вже відвідали (щоб не ходити по колу)
+  const stack = [start]; // стек вершин, які ще треба обробити (обхід у глибину)
+  let w = 0; // накопичена сума ваг
+  const seenEdge = new Set(); // ребра, які вже порахували (щоб не додати вагу двічі)
   while (stack.length) {
-    const v = stack.pop();
+    const v = stack.pop(); // беремо вершину зі стека
     for (const e of out.get(v) || []) {
-      if (used[e] || seenEdge.has(e)) continue;
-      seenEdge.add(e);
-      w += weight[e];
+      // усі ребра, що виходять з v (якщо їх нема - порожній масив)
+      if (used[e] || seenEdge.has(e)) continue; // пропускаємо: вже в ланцюжку або вже пораховане
+      seenEdge.add(e); // запам'ятовуємо, що це ребро вже враховане
+      w += weight[e]; // додаємо його вагу до суми
       if (!seenNode.has(tail[e])) {
+        // якщо вершина, куди веде ребро, ще не відвідана...
         seenNode.add(tail[e]);
-        stack.push(tail[e]);
+        stack.push(tail[e]); // ...додаємо її в стек, щоб обійти і її ребра
       }
     }
   }
-  return w;
+  return w; // оптимістична оцінка: більше додати вже неможливо
 }
 
+// ===================== 5. ПОШУК З ПОВЕРНЕННЯМ (BACKTRACKING) =====================
+
+// node - вершина, у якій ми зараз стоїмо (tail останнього взятого фрагмента)
+// total - поточна довжина зібраної відповіді
 function dfs(node, total) {
+  // Поточний ланцюжок вже є коректною відповіддю. Якщо він довший за рекорд - зберігаємо.
   if (total > bestLen) {
     bestLen = total;
-    bestPath = cur.slice();
+    bestPath = cur.slice(); // slice() робить КОПІЮ, бо cur далі змінюється через push/pop
   }
+
+  // Відсікання: навіть якщо взяти все, що ще можливо, рекорд не побити - далі не йдемо
   if (total + reachableWeight(node) <= bestLen) return;
+
+  // Пробуємо кожен вільний фрагмент, що починається з node
   for (const e of out.get(node) || []) {
-    if (used[e]) continue;
-    used[e] = true;
-    cur.push(e);
-    dfs(tail[e], total + weight[e]);
-    cur.pop();
-    used[e] = false;
+    if (used[e]) continue; // уже використаний - пропускаємо
+    used[e] = true; // 1) позначаємо як використаний
+    cur.push(e); // 2) додаємо в поточний ланцюжок
+    dfs(tail[e], total + weight[e]); // 3) йдемо глибше (новий фрагмент додає лише length - 2 цифр)
+    cur.pop(); // 4) відкат: прибираємо з ланцюжка
+    used[e] = false; // 5) відкат: знімаємо позначку
   }
 }
 
-console.time("час");
-for (let i = 0; i < n; i++) {
-  used[i] = true;
-  cur.push(i);
-  dfs(tail[i], frags[i].length);
-  cur.pop();
-  used[i] = false;
-}
-console.timeEnd("час");
+// ===================== 6. ЗАПУСК З КОЖНОГО СТАРТОВОГО ФРАГМЕНТА =====================
 
-let result = frags[bestPath[0]];
+console.time("час"); // запускаємо таймер
+for (let i = 0; i < n; i++) {
+  // не знаємо, з якого фрагмента починається найдовший ланцюжок - пробуємо кожен
+  used[i] = true; // стартовий фрагмент - використаний
+  cur.push(i); // кладемо його в ланцюжок
+  dfs(tail[i], frags[i].length); // перший фрагмент додає ВСІ свої цифри (перекривати ще нема з чим)
+  cur.pop(); // відкат
+  used[i] = false; // відкат
+}
+console.timeEnd("час"); // зупиняємо таймер і виводимо час
+
+// ===================== 7. ЗБИРАННЯ ВІДПОВІДІ =====================
+
+let result = frags[bestPath[0]]; // перший фрагмент беремо повністю
 for (let k = 1; k < bestPath.length; k++) result += frags[bestPath[k]].slice(2);
+// кожен наступний: відкидаємо перші 2 цифри (вони вже є в кінці попереднього) і дописуємо решту
 
 console.log("Фрагментів у файлі :", n);
 console.log("Використано        :", bestPath.length);
 console.log("Довжина відповіді  :", result.length);
-console.log("Ланцюжок           :", bestPath.map((i) => frags[i]).join(" -> "));
+console.log("Ланцюжок           :", bestPath.map((i) => frags[i]).join(" -> ")); // індекси -> самі фрагменти
 console.log("ВІДПОВІДЬ          :", result);
 
+// Зберігаємо відповідь у файл answer.txt поруч зі скриптом
 fs.writeFileSync(path.join(__dirname, "answer.txt"), result);
 console.log("Збережено в answer.txt");
